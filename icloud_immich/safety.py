@@ -15,8 +15,10 @@ import datetime as dt
 import getpass
 import hashlib
 import math
+import mmap
 import os
 from pathlib import Path
+import re
 import stat
 import sys
 import warnings
@@ -50,6 +52,7 @@ MAX_PIXELS = 100_000_000
 MAX_SIDE = 20_000
 MAX_HEADER_BYTES = MiB
 MAX_HEADER_MARKERS = 256
+MAX_JPEG_MARKERS = 10_000
 MAX_SECRET_BYTES = 8192
 CHUNK_BYTES = 64 * 1024
 DEFAULT_MIN_MEM_BYTES = 512 * MiB
@@ -178,30 +181,79 @@ def _read_exact(handle, length: int) -> bytes:
     return value
 
 
-def _jpeg_dimensions(handle, file_size: int) -> tuple[int, int]:
-    """Validate a bounded JPEG header and terminal EOI, without image decoding.
+# Inside a scan, FF00 is a stuffed byte, FFD0-FFD7 are restarts and FFFF is fill.
+_SCAN_END = re.compile(rb"\xff[^\x00\xd0-\xd7\xff]", re.DOTALL)
+
+
+def _jpeg_end(fd: int, file_size: int) -> int:
+    """Return the offset just after the EOI marker of the primary image.
+
+    Walks every segment and scan from SOI, so a cut photo is rejected even if
+    a thumbnail or a second image inside the file has an EOI of its own.
+    iPhone HDR and MPF photos legitimately carry more data after this offset.
+    """
+    if file_size < 24:
+        raise SafeError("asset_must_be_jpeg")
+    with mmap.mmap(fd, file_size, access=mmap.ACCESS_READ) as data:
+        if data[:2] != b"\xff\xd8":
+            raise SafeError("asset_must_be_jpeg")
+        position, framed, scanned = 2, False, False
+        for _ in range(MAX_JPEG_MARKERS):
+            if position + 2 > file_size:
+                raise SafeError("jpeg_ends_before_eoi")
+            if data[position] != 0xFF:
+                raise SafeError("invalid_jpeg_marker")
+            marker = data[position + 1]
+            if marker == 0xFF:  # Fill byte before a marker.
+                position += 1
+                continue
+            if marker == 0x01:  # TEM is a stand-alone marker.
+                position += 2
+                continue
+            if marker == 0xD9:
+                if not scanned:
+                    raise SafeError("jpeg_has_no_scan")
+                return position + 2
+            if marker < 0xC0 or 0xD0 <= marker <= 0xD8:
+                raise SafeError("invalid_jpeg_marker_order")
+            length = int.from_bytes(data[position + 2:position + 4], "big")
+            position += 2 + length
+            if length < 2 or position > file_size:
+                raise SafeError("jpeg_segment_out_of_bounds")
+            if marker in {0xC0, 0xC1, 0xC2}:
+                if framed:
+                    raise SafeError("invalid_jpeg_frame")
+                framed = True
+            elif marker == 0xDA:
+                if not framed:
+                    raise SafeError("jpeg_missing_frame_before_scan")
+                found = _SCAN_END.search(data, position)
+                if found is None:
+                    raise SafeError("jpeg_ends_before_eoi")
+                if found.start() == position:
+                    raise SafeError("invalid_jpeg_scan")
+                position, scanned = found.start(), True
+        raise SafeError("jpeg_marker_limit_exceeded")
+
+
+def _jpeg_dimensions(handle, image_end: int) -> tuple[int, int]:
+    """Validate the bounded header of an image ending at image_end.
 
     The compressed entropy stream is not decoded or certified. Only 8-bit
     baseline/extended-sequential/progressive JPEGs are admitted.
     The file will be hashed and byte-bounded separately.
     """
-    handle.seek(0)
-    if file_size < 24 or _read_exact(handle, 2) != b"\xff\xd8":
-        raise SafeError("asset_must_be_jpeg")
-    handle.seek(-2, os.SEEK_END)
-    if _read_exact(handle, 2) != b"\xff\xd9":
-        raise SafeError("jpeg_missing_terminal_eoi")
-    handle.seek(2)
+    handle.seek(2)  # _jpeg_end has checked SOI and EOI.
     dimensions = None
     frame_components: set[int] = set()
     for _ in range(MAX_HEADER_MARKERS):
-        if handle.tell() >= min(file_size - 2, MAX_HEADER_BYTES):
+        if handle.tell() >= min(image_end - 2, MAX_HEADER_BYTES):
             raise SafeError("jpeg_header_limit_exceeded")
         if _read_exact(handle, 1) != b"\xff":
             raise SafeError("invalid_jpeg_marker")
         marker = _read_exact(handle, 1)[0]
         while marker == 0xFF:
-            if handle.tell() >= min(file_size - 2, MAX_HEADER_BYTES):
+            if handle.tell() >= min(image_end - 2, MAX_HEADER_BYTES):
                 raise SafeError("jpeg_header_limit_exceeded")
             marker = _read_exact(handle, 1)[0]
         if marker in {0x00, 0xD8, 0xD9} or 0xD0 <= marker <= 0xD7:
@@ -212,7 +264,7 @@ def _jpeg_dimensions(handle, file_size: int) -> tuple[int, int]:
         if segment_length < 2:
             raise SafeError("invalid_jpeg_segment")
         end = handle.tell() + segment_length - 2
-        if end > file_size - 2 or end > MAX_HEADER_BYTES:
+        if end > image_end - 2 or end > MAX_HEADER_BYTES:
             raise SafeError("jpeg_segment_out_of_bounds")
         if marker in {0xC0, 0xC1, 0xC2}:
             if dimensions is not None or segment_length < 11 or segment_length > 20:
@@ -250,7 +302,7 @@ def _jpeg_dimensions(handle, file_size: int) -> tuple[int, int]:
                 or segment_length != 6 + 2 * count
                 or not set(scan[1:1 + 2 * count:2]).issubset(frame_components)
                 or len(set(scan[1:1 + 2 * count:2])) != count
-                or end >= file_size - 2
+                or end >= image_end - 2
             ):
                 raise SafeError("invalid_jpeg_scan")
             return dimensions
@@ -266,6 +318,8 @@ def inspect_asset(
 
     A relative path must be a basename. An absolute path must be directly in
     staging_root. No content is modified; the staging root must be private.
+    Data after a complete image is admitted, and size and hashes include it.
+    The caller must have checked the size against the one Apple announced.
     """
     if type(max_bytes) is not int or not 1 <= max_bytes <= MAX_FILE_BYTES_CEILING:
         raise SafeError("invalid_asset_byte_budget")
@@ -290,7 +344,7 @@ def inspect_asset(
             # dup gives a buffered handle without transferring ownership of fd.
             with os.fdopen(os.dup(fd), "rb") as handle:
                 try:
-                    width, height = _jpeg_dimensions(handle, before.st_size)
+                    width, height = _jpeg_dimensions(handle, _jpeg_end(fd, before.st_size))
                 except SafeError as error:
                     raise UnsupportedImage(str(error)) from None
                 handle.seek(0)

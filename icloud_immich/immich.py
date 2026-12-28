@@ -14,8 +14,8 @@ is a read operation.
 Uploads are streamed in 64 KiB chunks. Socket operations have a timeout and
 share a monotonic request deadline.
 
-Responses are validated strictly. The contract was reviewed at tag v4.0.1 of
-immich-app/immich:
+Any 4.x server is accepted and its responses are validated strictly. The
+contract was reviewed at tag v4.0.1 of immich-app/immich:
 server/src/controllers/{asset-media,album,server}.controller.ts
 server/src/dtos/{asset-media,asset-media-response,asset-ids.response,album}.dto.ts
 server/src/services/{asset-media,album}.service.ts
@@ -50,6 +50,7 @@ from .errors import AmbiguousWrite, SafeError
 from .safety import MAX_FILE_BYTES, MAX_FILE_BYTES_CEILING
 
 
+SUPPORTED_MAJOR = 4
 _CHUNK = 64 * 1024
 _RFC3339 = re.compile(
     r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})\Z"
@@ -85,7 +86,7 @@ def _reject_json_constant(_: str) -> None:
 def _require(condition: bool, *, write: bool = False) -> None:
     if not condition:
         error = AmbiguousWrite if write else SafeError
-        raise error("Immich response did not match the v4.0.1 contract.") from None
+        raise error("Immich response did not match the v4 contract.") from None
 
 
 def _is_loopback(host: str) -> bool:

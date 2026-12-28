@@ -7,15 +7,10 @@ import json
 import math
 import os
 from pathlib import Path
-import re
 from typing import Mapping
 
 from . import safety
 from .errors import SafeError
-
-
-# The API contract in immich.py was reviewed against this release.
-REVIEWED_IMMICH_VERSION = "4.0.1"
 
 
 @dataclass(frozen=True)
@@ -26,7 +21,6 @@ class Config:
     api_key: str = field(repr=False)
     api_key_file: str
     allow_insecure_http: bool
-    immich_version: dict[str, int]
     album_prefix: str
     interval_hours: float
     max_uploads: int
@@ -106,10 +100,6 @@ def _albums(raw: str) -> tuple[str, ...]:
 
 def load(env: Mapping[str, str] | None = None) -> Config:
     env = os.environ if env is None else env
-    version = env.get("IMMICH_VERSION", "").strip() or REVIEWED_IMMICH_VERSION
-    match = re.fullmatch(r"v?([0-9]{1,5})\.([0-9]{1,5})\.([0-9]{1,5})", version)
-    if not match:
-        raise SafeError("IMMICH_VERSION_must_look_like_4.0.1")
     prefix = env.get("IMMICH_ALBUM_PREFIX", "iCloud - ")
     if len(prefix) > 100 or any(ord(char) < 32 for char in prefix):
         raise SafeError("IMMICH_ALBUM_PREFIX_is_invalid")
@@ -123,7 +113,6 @@ def load(env: Mapping[str, str] | None = None) -> Config:
         api_key=env.get("IMMICH_API_KEY", "").strip(),
         api_key_file=env.get("IMMICH_API_KEY_FILE", "").strip(),
         allow_insecure_http=_boolean(env, "IMMICH_ALLOW_INSECURE_HTTP"),
-        immich_version=dict(zip(("major", "minor", "patch"), map(int, match.groups()))),
         album_prefix=prefix,
         interval_hours=_number(env, "SYNC_INTERVAL_HOURS", 24, 1, 720),
         max_uploads=_number(env, "MAX_UPLOADS_PER_RUN", 0, 0, 1_000_000, whole=True),

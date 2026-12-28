@@ -40,6 +40,12 @@ class Journal:
           CREATE TABLE IF NOT EXISTS operations (id TEXT PRIMARY KEY, kind TEXT, source TEXT,
             status TEXT, remote TEXT, created TEXT);
         """)
+        if self.db.execute("PRAGMA user_version").fetchone()[0] < 1:
+            # Older releases rejected JPEGs with data after the image. Look at
+            # what they skipped once more.
+            with self.db:
+                self.db.execute("UPDATE assets SET status='new' WHERE status='skipped_unsupported'")
+                self.db.execute("PRAGMA user_version=1")
 
     def close(self) -> None:
         self.db.close()
