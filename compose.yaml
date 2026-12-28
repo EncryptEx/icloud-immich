@@ -1,0 +1,28 @@
+# The service stays idle unless ENABLED=true in .env. See README.md.
+name: icloud-immich
+services:
+  importer:
+    build: .
+    image: icloud-immich:local
+    env_file: .env
+    user: "${PUID:-1000}:${PGID:-1000}"
+    restart: unless-stopped
+    # Time to finish the photo in progress before the container is killed.
+    stop_grace_period: 2m
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    cpus: "0.5"
+    mem_limit: 256m
+    memswap_limit: 256m
+    pids_limit: 32
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,nodev,size=32m,mode=1777
+    volumes:
+      - type: bind
+        source: ${DATA_DIR:-./data}
+        target: /data
+        bind: {create_host_path: false}
+    logging:
+      driver: local
+      options: {max-size: 5m, max-file: "3"}
