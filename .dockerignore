@@ -1,0 +1,5 @@
+# Allowlist: nothing private can enter the build context by accident.
+*
+!requirements.lock
+!icloud_immich/
+**/__pycache__/

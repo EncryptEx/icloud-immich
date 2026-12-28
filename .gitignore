@@ -1,0 +1,30 @@
+# Settings and secrets
+.env
+.env.*
+!.env.example
+*.key
+*.pem
+compose.override.yaml
+
+# Runtime state: Apple session, journal and scratch photos
+/data/
+/work/
+/state/
+/stage/
+/apple/
+*.session
+*.cookiejar
+*.sqlite3
+*.sqlite3-*
+*.jpg
+*.jpeg
+*.heic
+
+# Python
+.venv/
+.wheelhouse/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+
+.DS_Store
