@@ -13,7 +13,7 @@ from . import safety
 from .apple import MAX_CATALOG_WAIT_SECONDS, AppleReader
 from .config import Config
 from .errors import PhotoTooLarge, SafeError, StopRequested, UnsupportedImage
-from .immich import ImmichClient
+from .immich import SUPPORTED_MAJOR, ImmichClient
 from .journal import FINAL, FILENAME, Journal
 
 
@@ -54,10 +54,9 @@ class Session:
 
     def check_server(self) -> None:
         version = self.client.version()
-        if version != self.config.immich_version:
-            show = lambda value: "{major}.{minor}.{patch}".format(**value)
-            raise SafeError(f"immich_version_is_{show(version)}_but_IMMICH_VERSION_is_"
-                            f"{show(self.config.immich_version)}")
+        if version["major"] != SUPPORTED_MAJOR:
+            raise SafeError("immich_version_is_{major}.{minor}.{patch}".format(**version)
+                            + f"_but_only_{SUPPORTED_MAJOR}.x_is_supported")
         self.client.ping()
         self.check_storage()
 

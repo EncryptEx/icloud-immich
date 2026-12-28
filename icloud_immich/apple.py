@@ -1007,7 +1007,7 @@ class AppleReader:
                         if delay > 0:
                             time.sleep(delay)
                 # The caller checks the format: a complete file that is not a
-                # plain JPEG is a problem of that photo, not of the transfer.
+                # valid JPEG is a problem of that photo, not of the transfer.
                 if total != expected:
                     raise SafeError("Apple download is truncated.")
                 handle.flush()

@@ -17,7 +17,7 @@ from icloud_immich.errors import AmbiguousWrite, SafeError, StopRequested
 from icloud_immich.immich import ImmichClient
 from icloud_immich.journal import Journal
 from tests import test_apple
-from tests.test_safety import jpeg_header_fixture
+from tests.test_safety import cut_photo_with_complete_second_image, jpeg_header_fixture
 
 
 def photo(number):
@@ -65,7 +65,8 @@ class FakeImmich(http.server.BaseHTTPRequestHandler):
         if (self.command, path) == ("POST", "/assets"):
             assert b'name="filename"\r\n\r\n' in body and b"deviceId" not in body
             start = body.index(b"\xff\xd8\xff")
-            data = body[start:body.rindex(b"\xff\xd9") + 2]
+            boundary = self.headers.get_param("boundary", header="Content-Type")
+            data = body[start:body.index(f"\r\n--{boundary}".encode(), start)]
             identity = state.assets.setdefault(hashlib.sha1(data).hexdigest(), str(uuid.uuid4()))
             if state.drop_upload_replies:
                 state.drop_upload_replies -= 1
@@ -249,14 +250,36 @@ class ImportTests(unittest.TestCase):
             "Content-Type": "image/jpeg", "Content-Length": str(len(body))}) for body in bodies]
         return test_apple.reader(metadata, media)[0]
 
-    def test_complete_file_with_trailing_data_is_skipped_with_the_real_reader(self):
-        bodies = [photo(1) + b"motion-photo-video", photo(2)]
+    def test_trailing_data_is_uploaded_whole_and_a_cut_photo_is_skipped(self):
+        bodies = [photo(1) + b"hdr-gain-map" * 60_000, cut_photo_with_complete_second_image()]
         sizes = [len(body) for body in bodies]
         self.assertEqual(self.run_import(self.real_reader(bodies, sizes), "Synthetic album"),
                          {"complete": 1, "skipped_unsupported": 1})
+        self.assertEqual(set(self.server.assets), {hashlib.sha1(bodies[0]).hexdigest()})
         self.assertEqual(list((self.data / "stage").iterdir()), [])
         self.assertEqual(self.run_import(self.real_reader([], sizes), "Synthetic album"),
                          {"complete": 1, "skipped_unsupported": 1})
+
+    def test_trailing_data_needs_the_exact_size_announced_by_apple(self):
+        body = photo(1) + b"hdr-gain-map" * 100
+        for size in (len(body) + 1, len(body) - 1):
+            with self.subTest(size=size):
+                reader = self.real_reader([body], [size])
+                del reader._media.responses[0].headers["Content-Length"]
+                with self.assertRaisesRegex(SafeError, "truncated|exceeded the expected"):
+                    self.run_import(reader, "Synthetic album")
+                self.assertEqual((self.writes(), list((self.data / "stage").iterdir())), ([], []))
+
+    def test_photos_skipped_by_an_older_release_are_tried_once_more(self):
+        reader = FakeReader({"Summer": [b"\xff\xd8\xffbroken" + b"x" * 40]})
+        self.assertEqual(self.run_import(reader), {"skipped_unsupported": 1})
+        self.run_import(reader)
+        self.assertEqual(reader.downloads, 1)
+        journal = Journal(self.data / "state")
+        journal.db.execute("PRAGMA user_version=0")
+        journal.close()
+        reader.albums["Summer"] = [photo(1) + b"hdr-gain-map"]
+        self.assertEqual(self.run_import(reader), {"complete": 1})
 
     def test_photo_announced_as_too_large_is_skipped_until_the_limit_is_raised(self):
         large = photo(1)[:-2] + b"x" * (2 * safety.MiB) + photo(1)[-2:]
@@ -308,12 +331,19 @@ class ImportTests(unittest.TestCase):
         result = self.run_command(importer.dry_run, reader, self.config())
         self.assertEqual((result["already_handled"], result["to_process"]), (2, 0))
 
+    def test_any_4_x_server_is_accepted(self):
+        for minor, patch in ((0, 0), (0, 2), (7, 3)):
+            self.server.version = {"major": 4, "minor": minor, "patch": patch, "prerelease": None}
+            with self.subTest(minor=minor, patch=patch):
+                self.assertEqual(self.run_import(FakeReader({"Summer": [photo(1)]})), {"complete": 1})
+
     def test_version_mismatch_and_low_space_stop_before_apple(self):
         def forbidden(*args, **kwargs):
             raise AssertionError("Apple must not be contacted")
-        self.server.version = {"major": 4, "minor": 1, "patch": 0, "prerelease": None, "featureLevel": 1}
-        with self.assertRaisesRegex(SafeError, "is_4.1.0_but_IMMICH_VERSION_is_4.0.1"):
-            importer.run_import(self.config(), self.stop, reader_factory=forbidden)
+        for major in (3, 5):
+            self.server.version = {"major": major, "minor": 1, "patch": 0, "prerelease": None, "featureLevel": 1}
+            with self.assertRaisesRegex(SafeError, f"is_{major}.1.0_but_only_4.x_is_supported"):
+                importer.run_import(self.config(), self.stop, reader_factory=forbidden)
         self.server.version = {"major": 4, "minor": 0, "patch": 1, "prerelease": None, "featureLevel": 1}
         self.server.free = safety.GiB
         with self.assertRaisesRegex(SafeError, "MIN_IMMICH_FREE_GIB"):

@@ -8,7 +8,7 @@ import tempfile
 import unittest
 from unittest import mock
 
-from icloud_immich.errors import SafeError
+from icloud_immich.errors import SafeError, UnsupportedImage
 from icloud_immich import safety
 
 
@@ -24,6 +24,11 @@ def jpeg_header_fixture(width=320, height=240):
         + b"\xff\xda" + (len(scan) + 2).to_bytes(2, "big") + scan
         + b"\x11\x22\xff\x00\x33\xff\xd9"
     )
+
+
+def cut_photo_with_complete_second_image():
+    """A primary image cut inside its scan, then a whole one that ends in EOI."""
+    return jpeg_header_fixture()[:-3] + jpeg_header_fixture(160, 120)
 
 
 class PrivateFilesystemTests(unittest.TestCase):
@@ -146,6 +151,38 @@ class PrivateFilesystemTests(unittest.TestCase):
                 asset = self.write(f"bad-{index}.jpg", content)
                 with self.assertRaises(SafeError):
                     safety.inspect_asset(asset, self.stage)
+
+    def test_data_after_a_complete_image_is_kept_in_size_and_hashes(self):
+        image = jpeg_header_fixture(400, 300)
+        for extra in (b"\x00" * 5000, b"gain-map\xff", jpeg_header_fixture(160, 120)):
+            with self.subTest(extra=extra[:8]):
+                data = image + extra
+                result = safety.inspect_asset(self.write(content=data), self.stage)
+                self.assertEqual((result["width"], result["height"], result["size"]), (400, 300, len(data)))
+                self.assertEqual(result["sha256"], hashlib.sha256(data).hexdigest())
+                self.assertEqual(result["sha1"], hashlib.sha1(data).hexdigest())
+
+    def test_multiple_scans_restarts_and_fill_bytes_are_walked(self):
+        image = jpeg_header_fixture()
+        scan = image[image.index(b"\xff\xda"):-2]
+        data = image[:-2] + b"\xff\xd0\x44" + scan + b"\xff\xff\xd9" + b"extra"
+        self.assertEqual(safety.inspect_asset(self.write(content=data), self.stage)["size"], len(data))
+
+    def test_cut_photos_are_rejected_whatever_follows_or_precedes_the_cut(self):
+        image = jpeg_header_fixture()
+        thumbnail = jpeg_header_fixture(16, 12)
+        exif = b"\xff\xe1" + (len(thumbnail) + 2).to_bytes(2, "big") + thumbnail
+        cases = {
+            "cut scan": image[:-2] + b"\x55" * 100,
+            "cut marker": image[:-1],
+            "cut scan, whole thumbnail": image[:2] + exif + image[2:-2] + b"\x55" * 100,
+            "cut scan, whole second image": cut_photo_with_complete_second_image(),
+            "segment past the end": image[:-2] + b"\xff\xe1\xff\xf0" + b"x" * 40 + b"\xff\xd9",
+            "no scan": image[:image.index(b"\xff\xda")] + b"\xff\xd9" + b"x" * 40,
+        }
+        for name, content in cases.items():
+            with self.subTest(name), self.assertRaises(UnsupportedImage):
+                safety.inspect_asset(self.write(content=content), self.stage)
 
     def test_pixel_and_side_limits(self):
         for width, height in ((20_001, 1), (10_001, 10_000), (1, 20_001), (0, 100)):

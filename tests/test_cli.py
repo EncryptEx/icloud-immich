@@ -37,7 +37,7 @@ class ConfigTests(unittest.TestCase):
 
     def test_invalid_values_name_the_variable(self):
         for name, value in (("ENABLED", "maybe"), ("MAX_FILE_MIB", "4096"), ("PAUSE_SECONDS", "nan"),
-                            ("APPLE_TCP_MSS", "100"), ("IMMICH_VERSION", "latest"),
+                            ("APPLE_TCP_MSS", "100"),
                             ("SYNC_INTERVAL_HOURS", "0"), ("MAX_UPLOADS_PER_RUN", "1.5")):
             with self.subTest(name=name), self.assertRaisesRegex(SafeError, name):
                 settings.load({name: value})
