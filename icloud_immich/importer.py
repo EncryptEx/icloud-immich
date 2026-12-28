@@ -250,8 +250,8 @@ def import_photo(session: Session, journal: Journal, album: dict[str, Any],
         ensure_album(session, journal, album)
         session.guard()
         uploaded = journal.write("upload", key, lambda: client.upload(
-            path, "icloud-immich-" + key, "icloud-immich-" + journal.instance,
-            downloaded["created_at"], meta["modified_at"], expected_sha256=meta["sha256"]))
+            path, downloaded["filename"], downloaded["created_at"], meta["modified_at"],
+            expected_sha256=meta["sha256"]))
         created = uploaded["status"] == "created"
         if created:
             add_to_album(session, journal, album, key, uploaded["id"])

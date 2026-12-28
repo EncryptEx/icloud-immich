@@ -23,7 +23,7 @@ Copy the photos of your private **iCloud Shared Albums** into
 ## Requirements
 
 - Linux with Docker and Docker Compose v2.
-- Immich **2.6.3** ([other versions](#immich-versions)).
+- Immich **4.0.1** ([other versions](#immich-versions)).
 - An Apple account that owns, or has already joined, the shared albums.
 
 ## Installation
@@ -189,8 +189,10 @@ Every setting is an environment variable, documented in
 
 ### Immich versions
 
-Responses are checked strictly against Immich 2.6.3, and imports stop if the
-server reports a different version. If you set `IMMICH_VERSION` to another
+Responses are checked strictly against Immich 4.0.1, and imports stop if the
+server reports a different version, so an Immich upgrade pauses them until you
+change `IMMICH_VERSION`. The API changed in version 4: older servers do not
+work. If you set `IMMICH_VERSION` to another
 release, an incompatible response still stops the run instead of being guessed
 at, but nobody has reviewed that combination. Try `import --limit 1` first.
 

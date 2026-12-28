@@ -21,6 +21,7 @@ from icloud_immich.immich import ImmichClient
 
 ASSET = "11111111-1111-4111-8111-111111111111"
 OTHER = "22222222-2222-4222-8222-222222222222"
+OWNER = {"role": "owner", "user": {"id": "44444444-4444-4444-8444-444444444444"}}
 ALBUM = "33333333-3333-4333-8333-333333333333"
 STAMP = "2026-01-02T03:04:05Z"
 FAKE_KEY = "synthetic-test-key"
@@ -108,13 +109,13 @@ class ImmichTests(unittest.TestCase):
         self.server.answers.put({"body": body, "status": status, **kwargs})
 
     def upload(self, client):
-        return client.upload(self.file, "source-stable-id", "stable-device", STAMP, STAMP)
+        return client.upload(self.file, "Platja d'estiu.jpg", STAMP, STAMP)
 
     def test_public_connectivity_does_not_send_key(self):
-        self.answer({"major": 2, "minor": 6, "patch": 3})
+        self.answer({"major": 4, "minor": 0, "patch": 1, "prerelease": None, "featureLevel": 1})
         self.answer({"res": "pong"})
         client = self.client()
-        self.assertEqual(client.version(), {"major": 2, "minor": 6, "patch": 3})
+        self.assertEqual(client.version(), {"major": 4, "minor": 0, "patch": 1})
         self.assertEqual(client.ping(), {"res": "pong"})
         self.assertTrue(all("x-api-key" not in request[2] for request in self.server.captured))
 
@@ -173,9 +174,9 @@ class ImmichTests(unittest.TestCase):
             b"Content-Type: " + headers["Content-Type"].encode() + b"\r\n\r\n" + body
         )
         fields = {part.get_param("name", header="Content-Disposition"): part.get_payload(decode=True) for part in message.iter_parts()}
-        self.assertEqual(set(fields), {"deviceAssetId", "deviceId", "fileCreatedAt", "fileModifiedAt", "assetData"})
+        self.assertEqual(set(fields), {"filename", "fileCreatedAt", "fileModifiedAt", "assetData"})
         self.assertEqual(fields["assetData"], content)
-        self.assertEqual(fields["deviceAssetId"], b"source-stable-id")
+        self.assertEqual(fields["filename"], b"Platja d'estiu.jpg")
         self.assertEqual(fields["fileCreatedAt"], STAMP.encode())
 
     def test_upload_duplicate_is_not_reported_as_created(self):
@@ -184,9 +185,24 @@ class ImmichTests(unittest.TestCase):
         self.assertEqual(len(self.server.captured), 1)
 
     def test_create_album_has_no_sharing_or_existing_assets(self):
-        self.answer({"id": ALBUM, "albumName": "Album", "shared": False, "hasSharedLink": False, "albumUsers": [], "assets": [], "assetCount": 0}, 201)
+        self.answer({"id": ALBUM, "albumName": "Album", "shared": False, "hasSharedLink": False, "albumUsers": [OWNER], "assetCount": 0}, 201)
         self.assertEqual(self.client(write_enabled=True).create_album("Album"), {"id": ALBUM, "albumName": "Album"})
         self.assertEqual(json.loads(self.server.captured[0][3]), {"albumName": "Album"})
+
+    def test_album_with_another_member_or_no_owner_is_ambiguous(self):
+        for users in ([], [OWNER, {"role": "viewer", "user": {}}], [{"role": "editor", "user": {}}]):
+            with self.subTest(users=users):
+                self.answer({"id": ALBUM, "albumName": "Album", "shared": False, "hasSharedLink": False,
+                             "albumUsers": users, "assetCount": 0}, 201)
+                with self.assertRaises(AmbiguousWrite):
+                    self.client(write_enabled=True).create_album("Album")
+
+    def test_prerelease_or_incomplete_version_stops(self):
+        for body in ({"major": 4, "minor": 0}, {"major": 4, "minor": 0, "patch": 1, "prerelease": 1}):
+            with self.subTest(body=body):
+                self.answer(body)
+                with self.assertRaises(SafeError):
+                    self.client().version()
 
     def test_album_partial_success_is_ambiguous(self):
         self.answer([{"id": ASSET, "success": True}, {"id": OTHER, "success": False, "error": "no_permission"}])
@@ -267,7 +283,7 @@ class ImmichTests(unittest.TestCase):
         linked = Path(self.temporary.name) / "linked.jpg"
         linked.symlink_to(self.file)
         with self.assertRaises(SafeError):
-            self.client(write_enabled=True).upload(linked, "one", "device", STAMP, STAMP)
+            self.client(write_enabled=True).upload(linked, "one.jpg", STAMP, STAMP)
         self.assertEqual(self.server.captured, [])
 
     def test_hash_is_checked_on_the_exact_opened_file_before_network(self):
@@ -275,7 +291,7 @@ class ImmichTests(unittest.TestCase):
         self.file.write_bytes(b"\xff\xd8\xff" + b"different-bytes")
         with self.assertRaises(SafeError):
             self.client(write_enabled=True).upload(
-                self.file, "one", "device", STAMP, STAMP, expected_sha256=original_hash
+                self.file, "one.jpg", STAMP, STAMP, expected_sha256=original_hash
             )
         self.assertEqual(self.server.captured, [])
 
@@ -283,7 +299,7 @@ class ImmichTests(unittest.TestCase):
         digest = hashlib.sha256(self.file.read_bytes()).hexdigest()
         self.answer({"id": ASSET, "status": "created"}, 201)
         result = self.client(write_enabled=True).upload(
-            self.file, "one", "device", STAMP, STAMP, expected_sha256=digest
+            self.file, "one.jpg", STAMP, STAMP, expected_sha256=digest
         )
         self.assertEqual(result["status"], "created")
 

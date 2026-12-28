@@ -39,11 +39,7 @@ class Journal:
           CREATE TABLE IF NOT EXISTS assets (source TEXT PRIMARY KEY, album TEXT, status TEXT, remote TEXT);
           CREATE TABLE IF NOT EXISTS operations (id TEXT PRIMARY KEY, kind TEXT, source TEXT,
             status TEXT, remote TEXT, created TEXT);
-          CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT);
         """)
-        with self.db:
-            self.db.execute("INSERT OR IGNORE INTO meta VALUES ('instance', ?)", (str(uuid.uuid4()),))
-        self.instance = self.db.execute("SELECT value FROM meta WHERE key='instance'").fetchone()[0]
 
     def close(self) -> None:
         self.db.close()

@@ -24,7 +24,7 @@ def photo(number):
 
 
 class FakeImmich(http.server.BaseHTTPRequestHandler):
-    """Just enough of the v2.6.3 API. Uploads are recognised by content."""
+    """Just enough of the v4.0.1 API. Uploads are recognised by content."""
 
     def log_message(self, *_):
         pass
@@ -60,8 +60,9 @@ class FakeImmich(http.server.BaseHTTPRequestHandler):
             name, identity = json.loads(body)["albumName"], str(uuid.uuid4())
             state.albums[identity] = (name, [])
             return self.reply({"id": identity, "albumName": name, "shared": False, "hasSharedLink": False,
-                               "albumUsers": [], "assets": [], "assetCount": 0}, 201)
+                               "albumUsers": [{"role": "owner", "user": {}}], "assetCount": 0}, 201)
         if (self.command, path) == ("POST", "/assets"):
+            assert b'name="filename"\r\n\r\nIMG_' in body and b"deviceId" not in body
             start = body.index(b"\xff\xd8\xff")
             data = body[start:body.rindex(b"\xff\xd9") + 2]
             identity = state.assets.setdefault(hashlib.sha1(data).hexdigest(), str(uuid.uuid4()))
@@ -124,7 +125,8 @@ class FakeReader:
         with path.open("xb") as file:
             file.write(data)
         path.chmod(0o600)
-        return {"sha256": hashlib.sha256(data).hexdigest(), "created_at": "2026-01-02T03:04:05Z"}
+        return {"sha256": hashlib.sha256(data).hexdigest(), "filename": f"IMG_{asset[6:]}.JPG",
+                "created_at": "2026-01-02T03:04:05Z"}
 
     def resume_timed_out_read(self):
         self._retryable_timeout = False
@@ -142,7 +144,7 @@ class ImportTests(unittest.TestCase):
     def setUp(self):
         self.server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), FakeImmich)
         self.server.daemon_threads = True
-        self.server.version = {"major": 2, "minor": 6, "patch": 3}
+        self.server.version = {"major": 4, "minor": 0, "patch": 1, "prerelease": None, "featureLevel": 1}
         self.server.free = 100 * safety.GiB
         self.server.calls, self.server.assets, self.server.albums = [], {}, {}
         self.server.trashed, self.server.drop_upload_replies = set(), 0
@@ -261,10 +263,10 @@ class ImportTests(unittest.TestCase):
     def test_version_mismatch_and_low_space_stop_before_apple(self):
         def forbidden(*args, **kwargs):
             raise AssertionError("Apple must not be contacted")
-        self.server.version = {"major": 2, "minor": 7, "patch": 0}
-        with self.assertRaisesRegex(SafeError, "is_2.7.0_but_IMMICH_VERSION_is_2.6.3"):
+        self.server.version = {"major": 4, "minor": 1, "patch": 0, "prerelease": None, "featureLevel": 1}
+        with self.assertRaisesRegex(SafeError, "is_4.1.0_but_IMMICH_VERSION_is_4.0.1"):
             importer.run_import(self.config(), self.stop, reader_factory=forbidden)
-        self.server.version = {"major": 2, "minor": 6, "patch": 3}
+        self.server.version = {"major": 4, "minor": 0, "patch": 1, "prerelease": None, "featureLevel": 1}
         self.server.free = safety.GiB
         with self.assertRaisesRegex(SafeError, "MIN_IMMICH_FREE_GIB"):
             importer.run_import(self.config(), self.stop, reader_factory=forbidden)

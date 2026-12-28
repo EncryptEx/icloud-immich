@@ -15,7 +15,7 @@ from .errors import SafeError
 
 
 # The API contract in immich.py was reviewed against this release.
-REVIEWED_IMMICH_VERSION = "2.6.3"
+REVIEWED_IMMICH_VERSION = "4.0.1"
 
 
 @dataclass(frozen=True)
@@ -109,7 +109,7 @@ def load(env: Mapping[str, str] | None = None) -> Config:
     version = env.get("IMMICH_VERSION", "").strip() or REVIEWED_IMMICH_VERSION
     match = re.fullmatch(r"v?([0-9]{1,5})\.([0-9]{1,5})\.([0-9]{1,5})", version)
     if not match:
-        raise SafeError("IMMICH_VERSION_must_look_like_2.6.3")
+        raise SafeError("IMMICH_VERSION_must_look_like_4.0.1")
     prefix = env.get("IMMICH_ALBUM_PREFIX", "iCloud - ")
     if len(prefix) > 100 or any(ord(char) < 32 for char in prefix):
         raise SafeError("IMMICH_ALBUM_PREFIX_is_invalid")

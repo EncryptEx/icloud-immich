@@ -7,19 +7,20 @@ AmbiguousWrite.
 
 There is deliberately no delete, replace, metadata update or job operation.
 Redirects, proxy discovery and certificate bypass are not supported either.
-No album GET is provided: in v2.6.3 reading albums can run an internal
+No album GET is provided: reading albums also runs an internal
 thumbnail repair that updates the database. ``POST /assets/bulk-upload-check``
 is a read operation.
 
 Uploads are streamed in 64 KiB chunks. Socket operations have a timeout and
 share a monotonic request deadline.
 
-Responses are validated strictly. The contract was reviewed at tag v2.6.3 of
+Responses are validated strictly. The contract was reviewed at tag v4.0.1 of
 immich-app/immich:
 server/src/controllers/{asset-media,album,server}.controller.ts
 server/src/dtos/{asset-media,asset-media-response,asset-ids.response,album}.dto.ts
 server/src/services/{asset-media,album}.service.ts
-server/src/repositories/album.repository.ts
+server/src/utils/asset.util.ts
+open-api/immich-openapi-specs.json
 """
 
 from __future__ import annotations
@@ -84,7 +85,7 @@ def _reject_json_constant(_: str) -> None:
 def _require(condition: bool, *, write: bool = False) -> None:
     if not condition:
         error = AmbiguousWrite if write else SafeError
-        raise error("Immich response did not match the v2.6.3 contract.") from None
+        raise error("Immich response did not match the v4.0.1 contract.") from None
 
 
 def _is_loopback(host: str) -> bool:
@@ -310,9 +311,11 @@ class ImmichClient:
 
     def version(self) -> dict[str, int]:
         _, result = self._exchange("GET", "/server/version", authenticated=False)
-        _require(isinstance(result, dict) and set(result) == {"major", "minor", "patch"})
-        _require(all(_integer(result[k]) and 0 <= result[k] <= 2**31 - 1 for k in result))
-        return result
+        numbers = ("major", "minor", "patch")
+        _require(isinstance(result, dict) and all(_integer(result.get(k)) for k in numbers))
+        if result.get("prerelease") is not None:
+            raise SafeError("immich_prerelease_versions_are_not_supported")
+        return {key: result[key] for key in numbers}
 
     def ping(self) -> dict[str, str]:
         _, result = self._exchange("GET", "/server/ping", authenticated=False)
@@ -320,7 +323,7 @@ class ImmichClient:
         return result
 
     def storage(self) -> dict[str, int]:
-        """Requires server.storage, not an administrator account, in v2.6.3."""
+        """Requires server.storage, not an administrator account."""
         _, result = self._exchange("GET", "/server/storage")
         keys = ("diskSizeRaw", "diskUseRaw", "diskAvailableRaw")
         _require(isinstance(result, dict) and all(k in result for k in keys))
@@ -387,21 +390,25 @@ class ImmichClient:
         _require(isinstance(result, dict), write=True)
         _require(_uuid(result.get("id")) and result.get("albumName") == name, write=True)
         _require(result.get("shared") is False and result.get("hasSharedLink") is False, write=True)
-        _require(result.get("albumUsers") == [] and result.get("assets") == [], write=True)
+        # The owner is listed first. A second member would mean it is shared.
+        users = result.get("albumUsers")
+        _require(isinstance(users, list) and len(users) == 1 and isinstance(users[0], dict), write=True)
+        _require(users[0].get("role") == "owner", write=True)
         _require(_integer(result.get("assetCount")) and result["assetCount"] == 0, write=True)
         return {"id": result["id"], "albumName": result["albumName"]}
 
     def upload(
         self,
         path: str | os.PathLike[str],
-        device_asset_id: str,
-        device_id: str,
+        filename: str,
         created_at: str,
         modified_at: str,
         *,
         expected_sha256: str | None = None,
     ) -> dict[str, str]:
         """Upload one regular JPEG, optionally pinned to its inspected SHA256.
+
+        ``filename`` is only the name Immich shows; it never becomes a path here.
 
         No x-immich-checksum header is used: that header can produce an early
         duplicate response while the body is still being streamed. The separate
@@ -414,8 +421,7 @@ class ImmichClient:
         ):
             raise SafeError("Invalid file checksum.") from None
         fields = {
-            "deviceAssetId": device_asset_id,
-            "deviceId": device_id,
+            "filename": filename,
             "fileCreatedAt": created_at,
             "fileModifiedAt": modified_at,
         }
@@ -426,10 +432,10 @@ class ImmichClient:
                 if not _RFC3339.fullmatch(value):
                     raise ValueError
                 dt.datetime.fromisoformat(value.replace("Z", "+00:00"))
-            filename = Path(path).name
-            if Path(filename).suffix.lower() not in {".jpg", ".jpeg"}:
+            staged_name = Path(path).name
+            if Path(staged_name).suffix.lower() not in {".jpg", ".jpeg"}:
                 raise ValueError
-            filename = re.sub(r"[^A-Za-z0-9._-]", "_", filename)[-128:]
+            staged_name = re.sub(r"[^A-Za-z0-9._-]", "_", staged_name)[-128:]
             nofollow = getattr(os, "O_NOFOLLOW", None)
             if nofollow is None:
                 raise ValueError
@@ -463,7 +469,7 @@ class ImmichClient:
                     (f'--{boundary}\r\nContent-Disposition: form-data; name="{field}"\r\n\r\n{value}\r\n').encode("utf-8")
                 )
             pieces.append(
-                (f'--{boundary}\r\nContent-Disposition: form-data; name="assetData"; filename="{filename}"\r\n'
+                (f'--{boundary}\r\nContent-Disposition: form-data; name="assetData"; filename="{staged_name}"\r\n'
                  "Content-Type: image/jpeg\r\n\r\n").encode("ascii")
             )
             prefix = b"".join(pieces)
