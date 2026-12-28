@@ -219,6 +219,14 @@ class ImmichTests(unittest.TestCase):
         self.answer([row])
         self.assertEqual(self.client(write_enabled=True).add_to_album(ALBUM, [ASSET]), [row])
 
+    def test_refused_connection_is_not_an_uncertain_write(self):
+        with socket.socket() as unused:
+            unused.bind(("127.0.0.1", 0))  # Bound but not listening: refuses connections.
+            client = ImmichClient(f"http://127.0.0.1:{unused.getsockname()[1]}", FAKE_KEY, write_enabled=True)
+            with self.assertRaises(SafeError) as caught:
+                client.create_album("Album")
+        self.assertNotIsInstance(caught.exception, AmbiguousWrite)
+
     def test_response_lost_after_upload_never_retries(self):
         self.answer({}, drop=True)
         with self.assertRaises(AmbiguousWrite) as caught:

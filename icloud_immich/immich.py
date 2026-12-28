@@ -227,8 +227,8 @@ class ImmichClient:
                         time.sleep(wait)
                 self._last_request = time.monotonic()
                 connection = self._connection(self._remaining(deadline))
-                attempted = True
                 connection.connect()
+                attempted = True  # Before this point Immich received no request.
                 self._socket_timeout(connection, deadline)
                 # Socket timeouts alone reset after successful reads. An absolute
                 # timer also interrupts headers/bodies that arrive a byte at a

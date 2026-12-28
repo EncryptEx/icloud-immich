@@ -15,7 +15,7 @@ from typing import Any, Callable
 import uuid
 
 from . import safety
-from .errors import SafeError
+from .errors import AmbiguousWrite, SafeError
 
 
 FILENAME = "import.sqlite3"
@@ -56,8 +56,20 @@ class Journal:
         if self.uncertain():
             raise SafeError("uncertain_write_needs_review: run 'status', then 'resolve'")
 
-    def abandon_uncertain(self) -> int:
+    def abandon_uncertain(self, *, new_album: bool = False) -> int:
+        """Close open intents, optionally forgetting the Immich album they used.
+
+        Forgetting is for albums deleted in Immich: the next import creates a
+        new one instead of failing on the old id for ever.
+        """
         with self.db:
+            if new_album:
+                forgotten = self.db.execute(
+                    "UPDATE albums SET remote=NULL WHERE source IN (SELECT assets.album FROM operations "
+                    "JOIN assets ON assets.source=operations.source "
+                    "WHERE operations.kind='associate' AND operations.status='intent')").rowcount
+                if not forgotten:
+                    raise SafeError("no_uncertain_associate_operation_so_no_album_was_forgotten")
             return self.db.execute(
                 "UPDATE operations SET status='abandoned' WHERE status='intent'").rowcount
 
@@ -98,7 +110,15 @@ class Journal:
         with self.db:
             self.db.execute("INSERT INTO operations VALUES (?,?,?,'intent',NULL,?)",
                             (operation, kind, source, created))
-        result = action()
+        try:
+            result = action()
+        except AmbiguousWrite:
+            raise
+        except SafeError:
+            # The client guarantees that nothing was sent.
+            with self.db:
+                self.db.execute("UPDATE operations SET status='not_sent' WHERE id=?", (operation,))
+            raise
         remote = result["id"]
         with self.db:
             self.db.execute("UPDATE operations SET status='succeeded',remote=? WHERE id=?",

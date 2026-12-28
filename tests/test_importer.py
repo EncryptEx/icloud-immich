@@ -16,6 +16,7 @@ from icloud_immich import config as settings, importer, safety
 from icloud_immich.errors import AmbiguousWrite, SafeError, StopRequested
 from icloud_immich.immich import ImmichClient
 from icloud_immich.journal import Journal
+from tests import test_apple
 from tests.test_safety import jpeg_header_fixture
 
 
@@ -62,7 +63,7 @@ class FakeImmich(http.server.BaseHTTPRequestHandler):
             return self.reply({"id": identity, "albumName": name, "shared": False, "hasSharedLink": False,
                                "albumUsers": [{"role": "owner", "user": {}}], "assetCount": 0}, 201)
         if (self.command, path) == ("POST", "/assets"):
-            assert b'name="filename"\r\n\r\nIMG_' in body and b"deviceId" not in body
+            assert b'name="filename"\r\n\r\n' in body and b"deviceId" not in body
             start = body.index(b"\xff\xd8\xff")
             data = body[start:body.rindex(b"\xff\xd9") + 2]
             identity = state.assets.setdefault(hashlib.sha1(data).hexdigest(), str(uuid.uuid4()))
@@ -72,6 +73,8 @@ class FakeImmich(http.server.BaseHTTPRequestHandler):
                 return None
             return self.reply({"id": identity, "status": "created"}, 201)
         if self.command == "PUT" and path.startswith("/albums/"):
+            if path.split("/")[2] not in state.albums:
+                return self.reply({"message": "Album not found"}, 400)
             members = state.albums[path.split("/")[2]][1]
             rows = []
             for identity in json.loads(body)["ids"]:
@@ -235,6 +238,51 @@ class ImportTests(unittest.TestCase):
         self.assertEqual(self.run_import(reader), {"complete": 1})
         self.assertEqual(self.writes().count(("POST", "/assets")), 1)
         self.assertEqual([len(members) for _, members in self.server.albums.values()], [1])
+
+    def real_reader(self, bodies, sizes):
+        """The real AppleReader over scripted HTTP: catalogue, count, page, count."""
+        records = [record for index, size in enumerate(sizes) for record in test_apple.pair(index, size=size)]
+        count = test_apple.Response({"albumassetcount": len(sizes)})
+        metadata = [test_apple.Response({"albums": [test_apple.album()]}), count,
+                    test_apple.Response({"records": records}), count]
+        media = [test_apple.Response(body=body, headers={
+            "Content-Type": "image/jpeg", "Content-Length": str(len(body))}) for body in bodies]
+        return test_apple.reader(metadata, media)[0]
+
+    def test_complete_file_with_trailing_data_is_skipped_with_the_real_reader(self):
+        bodies = [photo(1) + b"motion-photo-video", photo(2)]
+        sizes = [len(body) for body in bodies]
+        self.assertEqual(self.run_import(self.real_reader(bodies, sizes), "Synthetic album"),
+                         {"complete": 1, "skipped_unsupported": 1})
+        self.assertEqual(list((self.data / "stage").iterdir()), [])
+        self.assertEqual(self.run_import(self.real_reader([], sizes), "Synthetic album"),
+                         {"complete": 1, "skipped_unsupported": 1})
+
+    def test_photo_announced_as_too_large_is_skipped_until_the_limit_is_raised(self):
+        large = photo(1)[:-2] + b"x" * (2 * safety.MiB) + photo(1)[-2:]
+        # Size 0 is how Apple's metadata omits a usable size.
+        reader = self.real_reader([large, photo(2)], [0, 0])
+        self.assertEqual(self.run_import(reader, "Synthetic album", MAX_FILE_MIB="1"),
+                         {"complete": 1, "skipped_too_large": 1})
+        self.assertEqual(list((self.data / "stage").iterdir()), [])
+        self.assertEqual(self.run_import(self.real_reader([large], [0, 0]), "Synthetic album"), {"complete": 2})
+
+    def test_album_deleted_in_immich_can_be_replaced(self):
+        reader = FakeReader({"Summer": [photo(1)]})
+        self.run_import(reader)
+        self.server.albums.clear()
+        reader.albums["Summer"].append(photo(2))
+        for new_album in (False, True):
+            with self.assertRaises(AmbiguousWrite):
+                self.run_import(reader)
+            journal = Journal(self.data / "state")
+            self.assertEqual([row["operation"] for row in journal.uncertain()], ["associate"])
+            self.assertEqual(journal.abandon_uncertain(new_album=new_album), 1)
+            journal.close()
+        self.assertEqual(self.run_import(reader), {"complete": 2})
+        self.assertEqual([(name, len(members)) for name, members in self.server.albums.values()],
+                         [("iCloud - Summer", 1)])
+        self.assertEqual(self.writes().count(("POST", "/assets")), 2)
 
     def test_timed_out_download_is_retried_before_any_write(self):
         reader = FakeReader({"Summer": [photo(1)]})

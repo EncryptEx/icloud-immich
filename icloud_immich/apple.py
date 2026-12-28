@@ -50,12 +50,13 @@ import re
 import signal
 import socket
 import stat
+import sys
 import threading
 import time
 from typing import Any, Callable
 from urllib.parse import urlsplit
 
-from .errors import SafeError
+from .errors import PhotoError, PhotoTooLarge, SafeError
 from .safety import MAX_FILE_BYTES, MAX_FILE_BYTES_CEILING, prompt_secret
 
 
@@ -442,6 +443,8 @@ def _operation(method):
         try:
             with _quiet_dependencies():
                 return method(self, *args, **kwargs)
+        except PhotoError:
+            raise  # The session is healthy: later photos can still be read.
         except SafeError as error:
             self._failed = True
             raise SafeError(f"Apple {method.__name__}: {error}") from None
@@ -966,7 +969,9 @@ class AppleReader:
         try:
             if response.status_code != 200:
                 raise SafeError("Apple download failed or its URL expired. No retry was made.")
-            announced = _content_length(response, maximum)
+            announced = _content_length(response, sys.maxsize)
+            if announced is not None and announced > maximum:
+                raise PhotoTooLarge("photo_exceeds_MAX_FILE_MIB")
             if expected is None:
                 if announced is None or announced < 1:
                     raise SafeError("Apple did not announce the bounded JPEG length.")
@@ -982,7 +987,7 @@ class AppleReader:
             opened = os.fstat(descriptor)
             file_identity = (opened.st_dev, opened.st_ino)
             digest = hashlib.sha256()
-            total, first, last = 0, b"", b""
+            total = 0
             started = time.monotonic()
             with os.fdopen(descriptor, "wb") as handle:
                 for chunk in response.iter_content(chunk_size=CHUNK_SIZE):
@@ -995,17 +1000,16 @@ class AppleReader:
                     total += len(chunk)
                     if total > maximum or total > expected:
                         raise SafeError("Apple download exceeded the expected byte limit.")
-                    if len(first) < 3:
-                        first = (first + chunk)[:3]
-                    last = (last + chunk)[-2:]
                     handle.write(chunk)
                     digest.update(chunk)
                     if self._bandwidth:
                         delay = total / self._bandwidth - (time.monotonic() - started)
                         if delay > 0:
                             time.sleep(delay)
-                if total != expected or first != b"\xff\xd8\xff" or last != b"\xff\xd9":
-                    raise SafeError("Apple download is truncated or is not the expected JPEG.")
+                # The caller checks the format: a complete file that is not a
+                # plain JPEG is a problem of that photo, not of the transfer.
+                if total != expected:
+                    raise SafeError("Apple download is truncated.")
                 handle.flush()
                 os.fsync(handle.fileno())
             succeeded = True

@@ -12,7 +12,7 @@ from typing import Any, Callable
 from . import safety
 from .apple import MAX_CATALOG_WAIT_SECONDS, AppleReader
 from .config import Config
-from .errors import SafeError, StopRequested, UnsupportedImage
+from .errors import PhotoTooLarge, SafeError, StopRequested, UnsupportedImage
 from .immich import ImmichClient
 from .journal import FINAL, FILENAME, Journal
 
@@ -233,9 +233,14 @@ def import_photo(session: Session, journal: Journal, album: dict[str, Any],
         return False
     session.guard()
     path = config.stage / f"photo-{key}.jpg"
-    downloaded = session.read(lambda: session.reader.download_one(
-        album["id"], asset["id"], path, max_bytes=config.max_file_bytes,
-        allow_header_size=True), "download")
+    try:
+        downloaded = session.read(lambda: session.reader.download_one(
+            album["id"], asset["id"], path, max_bytes=config.max_file_bytes,
+            allow_header_size=True), "download")
+    except PhotoTooLarge:
+        # Not final: a later run tries again, in case MAX_FILE_MIB was raised.
+        journal.set_asset(key, "skipped_too_large")
+        return False
     try:
         meta = safety.inspect_asset(path, config.stage, max_bytes=config.max_file_bytes)
     except UnsupportedImage:

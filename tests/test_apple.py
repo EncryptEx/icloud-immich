@@ -309,6 +309,16 @@ class AppleReadTests(unittest.TestCase):
                 obj.download_one("album-1", "asset-1", target)
             self.assertFalse(target.exists())
 
+    def test_truncated_download_fails_and_leaves_no_file(self):
+        obj, _, _ = reader([Response({"albums": [album()]}), Response({"records": pair()})],
+                           [Response(body=JPEG[:-9], headers={"Content-Type": "image/jpeg"})])
+        obj.list_albums()
+        obj.list_assets("album-1", 1)
+        with tempfile.TemporaryDirectory() as directory:
+            with self.assertRaisesRegex(SafeError, "truncated"):
+                obj.download_one("album-1", "asset-1", Path(directory) / "new.jpg")
+            self.assertEqual(list(Path(directory).iterdir()), [])
+
     def test_redirect_is_not_followed_and_no_file_created(self):
         response = Response(body=b"", status=302, headers={"Location": "https://attacker.example/token"})
         obj, _, media = reader([Response({"albums": [album()]}), Response({"records": pair()})], [response])

@@ -52,13 +52,13 @@ def status(config: settings.Config) -> None:
         journal.close()
 
 
-def resolve(config: settings.Config) -> None:
+def resolve(config: settings.Config, *, new_album: bool = False) -> None:
     if not (config.state / FILENAME).exists():
         raise SafeError("nothing_to_resolve")
     with safety.exclusive_lock(config.state):
         journal = Journal(config.state)
         try:
-            importer.emit(event="resolved", writes_to_check_again=journal.abandon_uncertain())
+            importer.emit(event="resolved", writes_to_check_again=journal.abandon_uncertain(new_album=new_album))
         finally:
             journal.close()
 
@@ -95,7 +95,9 @@ def parser() -> argparse.ArgumentParser:
     run = commands.add_parser("import", help="run one import now")
     run.add_argument("--limit", type=int, metavar="N", help="stop after N uploads")
     commands.add_parser("status", help="show the local journal; no network")
-    commands.add_parser("resolve", help="let the next import re-check writes whose outcome is unknown")
+    settle = commands.add_parser("resolve", help="let the next import re-check writes whose outcome is unknown")
+    settle.add_argument("--new-album", action="store_true",
+                        help="the Immich album was deleted: create a new one for the photo in question")
     commands.add_parser("serve", help="import periodically, only if ENABLED=true")
     return root
 
@@ -125,9 +127,11 @@ def main(argv: list[str] | None = None) -> int:
                     raise SafeError("limit_must_be_at_least_1")
                 config = dataclasses.replace(config, max_uploads=args.limit)
             importer.run_import(config, stop)
+        elif args.command == "resolve":
+            resolve(config, new_album=args.new_album)
         else:
             {"login": login, "session": session, "albums": albums,
-             "status": status, "resolve": resolve}[args.command](config)
+             "status": status}[args.command](config)
     except (StopRequested, KeyboardInterrupt):
         print("Stopped.", file=sys.stderr)
         return 130

@@ -132,7 +132,7 @@ already accepted, such as thumbnails or machine learning, continues there.
 | `dry-run` | Counts what an import would process | Apple, Immich (read) |
 | `import [--limit N]` | Runs one import | Apple, Immich (**write**) |
 | `status` | Shows the local journal | Nobody |
-| `resolve` | Lets the next import re-check uncertain writes | Nobody |
+| `resolve [--new-album]` | Lets the next import re-check uncertain writes | Nobody |
 | `serve` | The service: periodic imports if `ENABLED=true` | Apple, Immich (**write**) |
 
 Output is one JSON object per line. It includes album names, so check it before
@@ -185,6 +185,9 @@ Every setting is an environment variable, documented in
   new album. A photo in your Immich trash is not restored.
 - **No capture date, no import.** Photos without a date are recorded as
   `skipped_no_date`.
+- **Plain JPEGs only.** Files with extra data after the image, such as some
+  motion photos, are recorded as `skipped_unsupported`. Photos above
+  `MAX_FILE_MIB` are left out, and tried again if you raise it.
 - **Slow by design.** Expect several seconds per photo.
 
 ### Immich versions
@@ -222,6 +225,10 @@ request.
 2. Run `docker compose run --rm importer resolve`.
 3. Import again. A photo that did arrive is recognised by its checksum and just
    added to its album.
+
+If the uncertain write was `associate` and you **deleted that album in Immich**,
+use `resolve --new-album` in step 2. The next import creates a new album for
+that photo and later ones; photos imported before are not added to it.
 
 If the uncertain write was `create_album`, a second album may be created. You
 can delete the empty one by hand.

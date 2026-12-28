@@ -11,7 +11,7 @@ import unittest
 from unittest import mock
 
 from icloud_immich import __main__ as cli, config as settings, safety
-from icloud_immich.errors import SafeError
+from icloud_immich.errors import AmbiguousWrite, SafeError
 from icloud_immich.journal import Journal
 
 
@@ -118,10 +118,14 @@ class OfflineCommandTests(unittest.TestCase):
             journal = Journal(Path(directory) / "state")
             journal.album("source", "Summer")
             with self.assertRaises(SafeError):
-                journal.write("create_album", "source", mock.Mock(side_effect=SafeError("lost")))
+                journal.write("create_album", "source", mock.Mock(side_effect=SafeError("not sent")))
+            self.assertEqual(journal.uncertain(), [])
+            with self.assertRaises(AmbiguousWrite):
+                journal.write("create_album", "source", mock.Mock(side_effect=AmbiguousWrite("lost")))
             journal.close()
             uncertain = json.loads(self.main("status", **env)[1])["uncertain_writes"]
             self.assertEqual([(row["operation"], row["album"]) for row in uncertain], [("create_album", "Summer")])
+            self.assertIn("no_album_was_forgotten", self.main("resolve", "--new-album", **env)[2])
             self.assertEqual(json.loads(self.main("resolve", **env)[1])["writes_to_check_again"], 1)
             self.assertEqual(json.loads(self.main("status", **env)[1])["uncertain_writes"], [])
 
